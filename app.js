@@ -5,7 +5,7 @@
    MULTI-SITE FALLBACK CONFIGURATION
    ============================================================ */
 var BASE_URL_LIST = [
-  "https://vegamovies7.co.in/",
+  "https://vegamovies31.co.in/",
   "https://vegamovies2.com/",
   "https://vegamovies3.com/",
   "https://vegamovies.com/",
