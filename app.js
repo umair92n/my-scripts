@@ -1,12 +1,29 @@
 (function () {
 "use strict";
 
-var BASE_URL = "https://vegamovies31.co.in/";
-var WORKER_LIST = ["https://restless-glitter-f6c4.dktczn.workers.dev/?url=","https://dry-bush-87cf.umair92n.workers.dev/?url="];
-var LICENSED_HOST = "cineflixtheme.blogspot.com";
-var REDIRECT_URL = "https://cineflixtheme.blogspot.com/";
+/* ============================================================
+   MULTI-SITE FALLBACK CONFIGURATION
+   ============================================================ */
+var BASE_URL_LIST = [
+  "https://vegamovies31.co.in/",
+  "https://vegamovies2.com/",
+  "https://vegamovies3.com/",
+  "https://vegamovies.com/",
+  "https://vegamovies.pics/"
+];
 
-/* ===== LICENSE CHECK LAYER 3: MAIN SCRIPT BLOCK ===== */
+var WORKER_LIST = [
+  "https://restless-glitter-f6c4.dktczn.workers.dev/?url=",
+  "https://dry-bush-87cf.umair92n.workers.dev/?url="
+];
+
+var LICENSED_HOST = "cineflixtheme.blogspot.com";
+
+var ACTIVE_BASE_INDEX = 0;
+var BASE_URL = BASE_URL_LIST[0];
+/* ============================================================ */
+
+/* ===== LICENSE CHECK (LAYER 2) ===== */
 (function(){
   var host = (location.hostname || "").toLowerCase();
   var stem = LICENSED_HOST.replace(/\.blogspot\.[a-z.]+$/i, "");
@@ -14,32 +31,32 @@ var REDIRECT_URL = "https://cineflixtheme.blogspot.com/";
                    (host.indexOf(stem + ".blogspot.") === 0) ||
                    (host === "www." + LICENSED_HOST);
   if (!isLicensed) {
-    document.body.innerHTML = "<div style='padding:40px;color:#f00;font-family:monospace;text-align:center;min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column'><h1>⛔ UNAUTHORIZED</h1><p style='color:#fff'>Theme licensed to cineflixtheme.blogspot.com only.</p><p style='color:#fff'>Redirecting in <span id='cfCd3'>3</span> seconds...</p><p style='color:#666;font-size:12px'>Detected: " + host + "</p><p style='margin-top:25px'><a href='" + REDIRECT_URL + "' style='color:#0f0;text-decoration:none;font-size:16px;border:1px solid #0f0;padding:10px 20px;border-radius:6px'>Go to Original Site →</a></p></div>";
-    var c3 = 3, e3 = document.getElementById('cfCd3');
-    var t3 = setInterval(function(){ c3--; if(e3) e3.textContent = c3; if(c3 <= 0){ clearInterval(t3); window.location.replace(REDIRECT_URL); } }, 1000);
-    setTimeout(function(){ window.location.replace(REDIRECT_URL); }, 3000);
+    document.body.innerHTML = "<div style='padding:40px;color:#f00;font-family:monospace;text-align:center;min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column'><h1>⛔ UNAUTHORIZED</h1><p style='color:#fff'>Theme licensed to cineflixtheme.blogspot.com only.</p><p style='color:#666;font-size:12px'>Detected: " + host + "</p></div>";
     throw new Error("blocked: " + host);
   }
 })();
 
-/* ===== LICENSE CHECK LAYER 4: REMOTE API (CLOUDFLARE WORKER) ===== */
-(function(){
-  var LICENSE_API = "https://yellow-term-2b12.xuyacuqayuy462.workers.dev/"; // <--- Yahan apna Cloudflare Worker URL dalein
-  if (!LICENSE_API || LICENSE_API.indexOf("your-worker") !== -1) return;
-  
-  fetch(LICENSE_API + "?domain=" + encodeURIComponent(location.hostname))
-    .then(function(r){ return r.json(); })
-    .then(function(d){
-      if (d && !d.valid) {
-        window.location.replace(REDIRECT_URL);
+/* ===== RESTORE LAST WORKING BASE ===== */
+(function restoreActiveBase(){
+  try {
+    var saved = sessionStorage.getItem("cfm_active_base");
+    if (saved !== null) {
+      var idx = parseInt(saved, 10);
+      if (!isNaN(idx) && idx >= 0 && idx < BASE_URL_LIST.length) {
+        ACTIVE_BASE_INDEX = idx;
+        BASE_URL = BASE_URL_LIST[idx];
+        console.log("[BASE_URL restored]", BASE_URL);
       }
-    })
-    .catch(function(){ /* API fail ho toh ignore karein */ });
+    }
+  } catch(_) {}
 })();
 
+/* ===== STATE ===== */
 var currentPage = 1, currentCategory = "", isLoading = false, hasMore = true;
 var originalMetaTags = {}, loadedUrls = new Set(), totalLoaded = 0;
 var currentPermalink = "";
+
+/* ===== DOM REFS ===== */
 var moviesGrid = document.getElementById("moviesGrid");
 var loader = document.getElementById("loadingIndicator");
 var tabs = document.querySelectorAll(".tab");
@@ -61,30 +78,78 @@ setTimeout(killPreloader, 500);
 setTimeout(killPreloader, 1000);
 setTimeout(killPreloader, 2000);
 
-async function fetchHtmlThroughWorker(targetUrl) {
+/* ============================================================
+   CORE FETCH: Multi-site + Multi-worker fallback
+   ============================================================ */
+async function fetchWithFallback(pathOrUrl, isFullUrl) {
   var lastErr;
-  for (var i = 0; i < WORKER_LIST.length; i++) {
-    var base = WORKER_LIST[i];
+  var path = pathOrUrl;
+
+  if (isFullUrl) {
     try {
-      var url = base + encodeURIComponent(targetUrl);
-      var res = await fetch(url, { headers: { "Accept": "text/html,application/json,*/*" } });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      var text = await res.text();
-      if (!text || text.length < 30) throw new Error("Empty response");
-      try { var json = JSON.parse(text); if (json.html) return json.html; if (json.body) return json.body; if (json.content) return json.content; } catch (_) {}
-      return text;
-    } catch (err) { lastErr = err; console.warn("[worker failed]", base, err.message); }
+      var u = new URL(pathOrUrl);
+      path = u.pathname + u.search;
+    } catch(_) { path = pathOrUrl; }
   }
-  throw lastErr || new Error("All workers failed");
+
+  var baseOrder = [];
+  for (var b = 0; b < BASE_URL_LIST.length; b++) {
+    baseOrder.push((ACTIVE_BASE_INDEX + b) % BASE_URL_LIST.length);
+  }
+
+  for (var k = 0; k < baseOrder.length; k++) {
+    var idx = baseOrder[k];
+    var base = BASE_URL_LIST[idx].replace(/\/+$/, "");
+    var fullUrl = base + path;
+    var baseFailed = false;
+
+    for (var i = 0; i < WORKER_LIST.length; i++) {
+      var workerBase = WORKER_LIST[i];
+      try {
+        var proxyUrl = workerBase + encodeURIComponent(fullUrl);
+        var controller = new AbortController();
+        var timeoutId = setTimeout(function(){ controller.abort(); }, 15000);
+        var res = await fetch(proxyUrl, {
+          headers: { "Accept": "text/html,application/json,*/*" },
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        var text = await res.text();
+        if (!text || text.length < 30) throw new Error("Empty response");
+
+        /* Success! Switch active base if changed */
+        if (ACTIVE_BASE_INDEX !== idx) {
+          console.log("[BASE_URL switched]", BASE_URL, "->", BASE_URL_LIST[idx]);
+          ACTIVE_BASE_INDEX = idx;
+          BASE_URL = BASE_URL_LIST[idx];
+          try { sessionStorage.setItem("cfm_active_base", idx); } catch(_) {}
+        }
+
+        /* Handle JSON wrapper from worker */
+        try {
+          var json = JSON.parse(text);
+          if (json.html) return json.html;
+          if (json.body) return json.body;
+          if (json.content) return json.content;
+        } catch (_) {}
+        return text;
+      } catch (err) {
+        lastErr = err;
+        console.warn("[fetch failed]", base, "|", workerBase, "|", err.message);
+      }
+    }
+  }
+  throw lastErr || new Error("All base URLs and workers failed");
 }
 
-/* ===== CLEAN TITLE: remove leading numeric ID like "60669 " ===== */
+/* ===== CLEAN TITLE ===== */
 function cleanTitle(raw){
   if(!raw) return "";
   return raw.replace(/^\s*\d{3,}\s+/, "").trim();
 }
 
-/* ===== TITLE FROM SLUG (fallback) ===== */
+/* ===== TITLE FROM SLUG ===== */
 function slugToTitle(slug){
   if(!slug) return "";
   return slug
@@ -96,7 +161,7 @@ function slugToTitle(slug){
     .trim();
 }
 
-/* ===== SESSION STORAGE for title persistence on refresh ===== */
+/* ===== SESSION STORAGE for title persistence ===== */
 var TITLE_KEY = "cfm_post_title";
 function saveTitle(slug, title){
   try {
@@ -133,7 +198,6 @@ function restoreOriginalMetaTags() {
   set('meta[property="og:image"]', originalMetaTags.ogImage);
 }
 
-/* ===== FIXED: do NOT overwrite document.title on refresh from slug ===== */
 function updateMetaTags(data, isRefreshFromSlug) {
   if (data.title && !isRefreshFromSlug) {
     document.title = cleanTitle(data.title);
@@ -191,6 +255,21 @@ function getCurrentSlug() {
   return "";
 }
 
+/* ===== PATH-BASED CATEGORY DETECT ===== */
+function getCategoryFromPath() {
+  var pathname = window.location.pathname || "/";
+  var m = pathname.match(/^\/([a-z0-9\-]+)\/?$/i);
+  if (!m) return "";
+  var seg = m[1].toLowerCase();
+  if (seg === "p" || seg === "search" || seg === "feeds" || seg === "s" || seg === "page" || seg === "category") return "";
+  return seg;
+}
+function getCategoryTabLabel(cat) {
+  if (!cat) return "Latest Releases";
+  var t = document.querySelector('.tab[data-category="' + cat + '"]');
+  return t ? t.textContent.trim() : cat.replace(/-/g, " ");
+}
+
 function updatePageTitle(title) { if(!pageTitle) return; var h1=pageTitle.querySelector("h1"); if(h1) h1.textContent=title||"Latest Releases"; }
 function updateBreadcrumb(cat) {
   if(!breadcrumb) return;
@@ -224,8 +303,17 @@ function createCard(item) {
     if(poster.indexOf("//")===0) poster = "https:" + poster;
     else if(poster.indexOf("/")===0) poster = BASE_URL.replace(/\/$/,"") + poster;
     if(!poster) poster = "https://via.placeholder.com/300x450/111/333?text=No+Poster";
-    var metaSpan = item.querySelector(".entry-meta .date") || item.querySelector(".date") || item.querySelector("time");
-    var dateText = metaSpan ? metaSpan.textContent.trim() : "Recently Added";
+    /* ===== REAL DATE EXTRACTION ===== */
+    var metaSpan = item.querySelector(".entry-meta .date") 
+                || item.querySelector(".date") 
+                || item.querySelector("time") 
+                || item.querySelector(".post-date");
+    var dateText = metaSpan ? metaSpan.textContent.trim() : "";
+    if(!dateText){
+      var dateMatch = item.innerHTML.match(/(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})/i);
+      dateText = dateMatch ? dateMatch[1] : "";
+    }
+    if(!dateText) dateText = "Recently Added";
     var card = document.createElement("div");
     card.className = "movie-card";
     var permalinkHref = buildPermalinkHref(link);
@@ -264,7 +352,7 @@ async function loadMovies() {
   if(loader) loader.style.display="block";
   try {
     var target = buildPageUrl(currentPage, currentCategory);
-    var html = await fetchHtmlThroughWorker(target);
+    var html = await fetchWithFallback(target, true);
     var doc = new DOMParser().parseFromString(html,"text/html");
     var items = extractItems(doc);
     if(currentPage===1) moviesGrid.innerHTML="";
@@ -306,7 +394,7 @@ async function openModal(targetUrl, title, updateUrl) {
   modalTitle.textContent = cleanTitle(title) || "Loading...";
   modalContent.innerHTML = "<p style='color:#aaa'>Loading details...</p>";
   try {
-    var html = await fetchHtmlThroughWorker(targetUrl);
+    var html = await fetchWithFallback(targetUrl, true);
     var doc = new DOMParser().parseFromString(html,"text/html");
     var meta = extractMetaData(doc);
     updateMetaTags(meta, false);
@@ -371,11 +459,8 @@ function setupEvents() {
       updatePageTitle(this.textContent.trim());
       updateBreadcrumb(currentCategory);
       try {
-        var categoryUrl = new URL(window.location.href);
-        categoryUrl.searchParams.delete("post");
-        categoryUrl.searchParams.delete("category");
-        if(currentCategory) categoryUrl.searchParams.set("category", currentCategory);
-        history.pushState({ category: currentCategory }, "", categoryUrl);
+        var newPath = currentCategory ? "/" + currentCategory + "/" : "/";
+        history.pushState({ category: currentCategory }, "", newPath);
       } catch(_) {}
       resetAndLoad();
     });
@@ -389,8 +474,9 @@ function setupEvents() {
   window.addEventListener("popstate", function(ev) {
     var state = ev.state || {};
     var slug = getCurrentSlug();
+    var pathCat = getCategoryFromPath();
     var params = new URLSearchParams(window.location.search);
-    var cat = params.get("category");
+    var cat = pathCat || params.get("category") || "";
     if (slug) {
       var sourceUrl = state.post || resolveSourceUrlFromSlug(slug);
       var titleToUse = state.title || readSavedTitle(slug) || slugToTitle(slug);
@@ -405,7 +491,7 @@ function setupEvents() {
     currentPermalink = "";
     currentCategory = cat || (state.category || "");
     tabs.forEach(function(t) { t.classList.toggle("active", (t.dataset.category || "") === currentCategory); });
-    updatePageTitle(currentCategory ? currentCategory.replace(/-/g," ") : "Latest Releases");
+    updatePageTitle(currentCategory ? getCategoryTabLabel(currentCategory) : "Latest Releases");
     updateBreadcrumb(currentCategory);
     resetAndLoad();
   });
@@ -434,11 +520,12 @@ function setupInfiniteScroll() {
   }
 }
 
-/* ===== FIXED handleURLParams: real title priority ===== */
 function handleURLParams() {
   var params = new URLSearchParams(window.location.search);
   var postParam = params.get("post");
-  var cat = params.get("category");
+  var pathCat = getCategoryFromPath();
+  var cat = pathCat || params.get("category") || "";
+
   if (postParam) {
     var savedTitle = readSavedTitle(slugFromUrl(postParam));
     openModal(postParam, savedTitle || slugToTitle(slugFromUrl(postParam)), false);
@@ -475,7 +562,7 @@ function handleURLParams() {
       t.classList.remove("active");
       if(t.dataset.category===cat) t.classList.add("active");
     });
-    updatePageTitle(cat.replace(/-/g," "));
+    updatePageTitle(getCategoryTabLabel(cat));
     updateBreadcrumb(cat);
   }
   renderSkeletons(8);
@@ -490,6 +577,9 @@ document.addEventListener("DOMContentLoaded", function(){
   setupInfiniteScroll();
 });
 
+/* ============================================================
+   BLOCK 2: BRAND NAME REPLACEMENT
+   ============================================================ */
 function replaceVegamoviesText() {
   var siteName = 'My Movies Pro';
   var contentAreas = ['.entry-content', '#modalContent', '#directPostContent', '.modal-body'];
@@ -517,6 +607,9 @@ window.replaceVegamovies = replaceVegamoviesText;
 document.addEventListener('DOMContentLoaded', replaceVegamoviesText);
 setTimeout(replaceVegamoviesText, 300);
 
+/* ============================================================
+   BLOCK 3: NEXDRIVE DOWNLOAD POPUP
+   ============================================================ */
 function closeNx(){
   document.getElementById("nxPopup").classList.add("hidden");
   document.getElementById("nxContent").innerHTML = "Loading...";
